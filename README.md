@@ -1,205 +1,249 @@
-<div align="center">
+ <div align="center">
 
-⚡ UPI & FamPay Payment Verifier Gateway v7.1
-The Ultra-Fast, Production-Ready Automated Payment Verification Engine
+# ⚡ FamPay & UPI Payment Verification Engine
 
-![Python Version](https://img.shields.io/badge/Python-3.8%2B-blue?style=for-the-badge&logo=python&logoColor=white) ![Flask](https://img.shields.io/badge/Flask-3.0%2B-black?style=for-the-badge&logo=flask&logoColor=white) ![Vercel Deployment](https://img.shields.io/badge/Vercel-Serverless-black?style=for-the-badge&logo=vercel&logoColor=white) ![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=for-the-badge) ![GitHub Repository](https://img.shields.io/badge/GitHub-Repository-181717?style=for-the-badge&logo=github) ![Status](https://img.shields.io/badge/Status-Production%20Ready-success?style=for-the-badge)
+### **V7.1 — Ultra-Fast Automated Payment Verification Gateway**
 
-Automated UPI & FamPay payment verification with concurrent multi-account scanning, intelligent caching, duplicate transaction protection, and instant Telegram/Webhook notifications.
+[![Python](https://img.shields.io/badge/Python-3.8%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
+[![Flask](https://img.shields.io/badge/Flask-3.0%2B-black?style=for-the-badge&logo=flask)](https://flask.palletsprojects.com/)
+[![Deployment](https://img.shields.io/badge/Deployment-VPS%20%7C%20Vercel-black?style=for-the-badge&logo=vercel)](https://vercel.com/)
+[![License](https://img.shields.io/badge/License-MIT-yellow?style=for-the-badge)](LICENSE)
+[![Version](https://img.shields.io/badge/Version-7.1-blueviolet?style=for-the-badge)]()
 
-🚀 Quick Deploy • ⚙️ Configuration • 🛠️ VPS Setup • 📡 API Reference
+**A high-performance payment verification gateway designed for automated UPI transaction matching, concurrent email scanning, duplicate transaction protection, and real-time notifications.**
+
+[🚀 Quick Deploy](#-quick-deployment) • [⚙️ Configuration](#-environment-configuration) • [📡 API Docs](#-api-documentation) • [🛠️ VPS Setup](#️-ubuntu-vps-deployment) • [🔐 Security](#-security)
+
+<br/>
+
+**Repository**
+
+[sumaldevservices-alt/fampay-verification-engine](https://github.com/sumaldevservices-alt/fampay-verification-engine)
 
 </div>
 
-✨ What Makes v7.1 Ultra-Fast?
-Feature	Description	Benefit
-⚡ Parallel Multi-Account Scanning	Scans primary and additional Gmail accounts simultaneously using ThreadPoolExecutor.	Faster verification
-💾 Smart 30-Second Email Cache	Caches IMAP search results to minimize redundant server requests.	Reduced latency
-🎯 Precompiled Regex Engines	Precompiled UTR and transaction amount patterns.	Efficient extraction
-🛑 Early-Exit Optimization	Stops scanning when a valid matching transaction is found.	Faster responses
-🛡️ Anti-Replay Protection	Tracks verified transaction references to prevent duplicate approvals.	Safer processing
-🏛️ Architecture Flow
-mermaid
-graph TD
-    A[Client App / Checkout] -->|POST /api/verify| B(Flask Gateway v7.1)
-    B -->|Check Verified UTR Store| C{Already Verified?}
-    C -->|Yes| D[Return Duplicate Error]
-    C -->|No| E[Check 30s Email Cache]
-    E -->|Cache Miss| F[Concurrent ThreadPool IMAP Scan]
-    E -->|Cache Hit| G[Match Amount & UTR]
-    F --> G
-    G -->|Match Found| H[Store Verified Transaction]
-    H -->|Notification| I[Telegram & Webhook]
-    H --> J[Return Success & Response Time]
-    G -->|No Match| K[Return Not Found]
+---
 
-🚀 Quick Deploy to Vercel
+## ✨ Overview
 
-Deploy the project using your actual GitHub repository:
+The **FamPay & UPI Payment Verification Engine v7.1** is an automated payment verification system built using Python and Flask.
 
-![Deploy with Vercel](https://vercel.com/button)
+It is designed to simplify payment verification by checking transaction information against authorized payment notification emails.
 
-GitHub Repository:
+### ⚡ Core Features
 
-https://github.com/sumaldevservices-alt/fampay-verification-engine.git
+| Feature | Description |
+|---|---|
+| ⚡ Parallel Scanning | Concurrent scanning across configured email accounts |
+| 💾 Smart Cache | In-memory caching to reduce repeated IMAP requests |
+| 🎯 UTR Matching | Transaction reference and amount matching |
+| 🛡️ Duplicate Protection | Prevents reuse of previously verified UTRs |
+| 🚀 Fast Responses | Optimized matching and early-exit processing |
+| 📩 Telegram Alerts | Automated payment notifications |
+| 🔔 Webhook Support | External application integration |
+| 🔐 Security Headers | HTTP security headers and CSP |
+| ⏱️ Rate Limiting | Configurable request throttling |
 
-⚙️ Environment Variables
+*Performance depends on email provider response times, network latency, account count, and deployment resources. Security protections require persistent storage and appropriate production configuration.*
 
-Configure the following environment variables in your Vercel project:
+---
 
-Variable Name	Description	Example
-RECEIVER_EMAIL	Gmail account receiving payment alerts	your-email@gmail.com
-RECEIVER_PASSWORD	Gmail App Password	your-app-password
-JWT_SECRET	Secret key for JWT authentication	your-secure-random-secret
-ADMIN_PASSWORD_HASH	Hashed admin password	your-password-hash
-TELEGRAM_BOT_TOKEN	Telegram Bot API token	your-bot-token
-TELEGRAM_CHAT_ID	Telegram notification chat ID	your-chat-id
+## 🏛️ System Architecture
 
-Important: Never commit real passwords, API tokens, or private credentials to GitHub.
+```mermaid
+flowchart TD
+    A["Client / Checkout"] --> B["Flask API Gateway"]
+    B --> C{"Request Validation"}
+    C -->|Invalid| D["Reject Request"]
+    C -->|Valid| E["Duplicate UTR Check"]
+    E -->|Duplicate| F["Reject Duplicate"]
+    E -->|New| G["Email Cache"]
+    G -->|Cache Hit| H["Transaction Matching"]
+    G -->|Cache Miss| I["Concurrent IMAP Scan"]
+    I --> H
+    H -->|Match Found| J["Persist Verified Transaction"]
+    H -->|No Match| K["Payment Not Found"]
+    J --> L["Telegram / Webhook Notification"]
+    J --> M["Success Response"]
+```
 
-🛠️ Deploy on a VPS (Ubuntu)
+---
 
-For traditional Linux VPS deployment using Gunicorn and Systemd:
+## 🚀 Quick Deployment
 
-1. Clone Repository
-bash
+### 1. Clone Repository
+
+```bash
+git clone https://github.com/sumaldevservices-alt/fampay-verification-engine.git
+
+cd fampay-verification-engine
+```
+
+### 2. Create Virtual Environment
+
+```bash
+python -m venv venv
+```
+
+**Linux / Ubuntu:**
+
+```bash
+source venv/bin/activate
+```
+
+**Windows:**
+
+```powershell
+venv\Scripts\activate
+```
+
+### 3. Install Dependencies
+
+```bash
+pip install -r requirements.txt
+```
+
+### 4. Configure Environment
+
+Create a `.env` file in the project directory and configure your credentials.
+
+---
+
+## ⚙️ Environment Configuration
+
+| Variable | Description |
+|---|---|
+| `RECEIVER_EMAIL` | Authorized payment notification email |
+| `RECEIVER_PASSWORD` | Gmail App Password |
+| `JWT_SECRET` | Strong random JWT signing secret |
+| `ADMIN_PASSWORD_HASH` | Securely generated admin password hash |
+| `TELEGRAM_BOT_TOKEN` | Telegram bot notification token |
+| `TELEGRAM_CHAT_ID` | Authorized notification destination |
+
+**Important:** Never commit `.env` files, real credentials, app passwords, or bot tokens to GitHub.
+
+Use `.env.example` for documentation and add `.env` to `.gitignore`.
+
+---
+
+## 🛠️ Ubuntu VPS Deployment
+
+### Install and prepare
+
+```bash
+sudo apt update
+
+sudo apt install -y python3 python3-pip python3-venv
+
 git clone https://github.com/sumaldevservices-alt/fampay-verification-engine.git /var/www/upi-gateway
 
 cd /var/www/upi-gateway
-
-2. Setup Python Environment
-bash
-sudo apt update
-sudo apt install python3 python3-venv python3-pip -y
 
 python3 -m venv venv
 
 source venv/bin/activate
 
 pip install -r requirements.txt
+```
 
-3. Configure Environment
+### Run with Gunicorn
 
-Create an environment configuration file:
+```bash
+gunicorn -w 4 -b 127.0.0.1:8000 app:app
+```
 
-bash
-nano .env
+For production, configure a reverse proxy such as Nginx with HTTPS, and manage the application through systemd.
 
+---
 
-Add your actual configuration values:
+## 📡 API Documentation
 
-env
-RECEIVER_EMAIL=your-email@gmail.com
-RECEIVER_PASSWORD=your-app-password
-JWT_SECRET=your-secure-random-secret
-TELEGRAM_BOT_TOKEN=your-bot-token
-TELEGRAM_CHAT_ID=your-chat-id
+### 1. Verify Payment
 
+**Endpoint:** `POST /api/verify`
 
-Ensure .env is excluded from Git using .gitignore.
+**Content-Type:** `application/json`
 
-4. Configure Systemd
-bash
-sudo nano /etc/systemd/system/upigateway.service
+Example request:
 
+```bash
+curl -X POST "https://your-domain.com/api/verify" \
+-H "Content-Type: application/json" \
+-d '{
+  "txn_id": "412345678901",
+  "amount": "99"
+}'
+```
 
-Example configuration:
+Example response:
 
-ini
-[Unit]
-Description=UPI Payment Verifier Gateway v7.1
-After=network.target
-
-[Service]
-User=ubuntu
-WorkingDirectory=/var/www/upi-gateway
-ExecStart=/var/www/upi-gateway/venv/bin/gunicorn -w 4 -b 127.0.0.1:8000 app:app
-Restart=always
-
-[Install]
-WantedBy=multi-user.target
-
-5. Start the Service
-bash
-sudo systemctl daemon-reload
-
-sudo systemctl enable upigateway
-
-sudo systemctl start upigateway
-
-sudo systemctl status upigateway
-
-📡 API Reference
-1. Verify Payment
-Endpoint: POST /api/verify
-Parameters: txn_id (UTR number), amount (Transaction amount in ₹).
-
-Example Request:
-
-bash
-curl -X POST "https://your-domain.vercel.app/api/verify" \
-     -H "Content-Type: application/json" \
-     -d '{"txn_id": "412345678901", "amount": "99"}'
-
-
-Example Response:
-
-json
+```json
 {
   "status": "success",
   "message": "Payment Verified Successfully!",
   "utr": "412345678901",
   "confidence": 95,
-  "account": "your-email@gmail.com",
   "response_time_ms": 342.5
 }
+```
 
+*Example response only. Actual fields and values depend on the implementation.*
 
-Note: API fields and response formats should match the actual implementation.
+### 2. Health Check
 
-2. Health Check
-Endpoint: GET /api/healthz
-Purpose: Checks gateway availability and reports supported system health information.
-🔒 Security & Compliance
-JWT Authentication: Token-based authentication for protected API operations.
-Rate Limiting: Configurable request throttling to reduce abuse.
-HMAC Webhook Signatures: SHA-256 HMAC signatures for webhook integrity verification.
-Security Headers: CSP, HSTS, and other recommended HTTP security headers.
-Duplicate Protection: Prevents repeated transaction approvals.
-Credential Protection: Sensitive configuration stored in environment variables.
-📦 Technology Stack
-Technology	Purpose
-Python 3.8+	Core backend
-Flask	REST API framework
-ThreadPoolExecutor	Concurrent processing
-IMAP	Email transaction monitoring
-Regex & Difflib	UTR extraction and matching
-JWT & bcrypt	Authentication
-HMAC-SHA256	Webhook integrity
-Telegram Bot API	Real-time notifications
-Vercel / Gunicorn	Deployment
-📝 License
+**Endpoint:** `GET /api/healthz`
 
-This project is licensed under the MIT License.
+Returns application health and available diagnostic information.
 
-Copyright (c) 2026 Sumal Dev Services.
+---
 
-See the LICENSE file for details.
+## 🔐 Security & Reliability
 
-👨‍💻 Developer & Repository
+Security features to configure and validate before production:
 
-Sumal Dev Services
+- **Request Validation:** Validate UTR, amount, and request structure.
+- **Anti-Replay Protection:** Enforce unique transaction IDs.
+- **Rate Limiting:** Limit excessive API requests.
+- **HMAC Webhooks:** Sign outgoing webhook requests using SHA-256.
+- **Secure Authentication:** Protect admin endpoints using proper authentication.
+- **HTTPS:** Encrypt communication between clients and gateway.
+- **Persistent Storage:** Store verified UTRs in a transactional database.
+- **Secret Management:** Keep all credentials outside source control.
 
-GitHub: https://github.com/sumaldevservices-alt
-Repository: https://github.com/sumaldevservices-alt/fampay-verification-engine
-Clone URL: https://github.com/sumaldevservices-alt/fampay-verification-engine.git
+**Production note:** In-memory caches and UTR stores are not sufficient for multi-worker or serverless deployments. Use a shared persistent database with unique constraints and atomic transactions to prevent duplicate verification across instances.
+
+---
+
+## 📁 Repository
+
+**Official GitHub Repository:**
+
+https://github.com/sumaldevservices-alt/fampay-verification-engine
+
+Clone directly:
+
+```bash
+git clone https://github.com/sumaldevservices-alt/fampay-verification-engine.git
+```
+
+---
+
+## 📜 License
+
+This project is distributed under the **MIT License**.
+
+See [LICENSE](LICENSE) for details.
+
+---
 
 <div align="center">
 
-⚡ Built for Speed. Designed for Reliability. Engineered for Automation.
+### ⚡ Built for Speed. Designed for Automation.
 
-© 2026 Sumal Dev Services. All Rights Reserved.
+**FamPay & UPI Payment Verification Engine v7.1**
 
-⭐ If you find this project useful, consider giving it a star on GitHub!
+Developed by **Sumal Dev Services**
+
+[GitHub Repository](https://github.com/sumaldevservices-alt/fampay-verification-engine)
 
 </div>
