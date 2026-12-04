@@ -1,112 +1,155 @@
-# FamPay / UPI Payment Verification Engine
+<div align="center">
 
-A Flask service that checks a submitted transaction reference and amount against recent payment-notification emails in Gmail accounts configured by the operator. It uses exact reference matching, context-aware amount matching, a short in-memory email cache, and an SQLite unique constraint for local duplicate claims.
+<img src="https://readme-typing-svg.demolab.com?font=JetBrains+Mono&amp;weight=800&amp;size=30&amp;pause=900&amp;color=55D6BE&amp;center=true&amp;vCenter=true&amp;width=900&amp;height=80&amp;lines=FamPay+%2B+UPI+Payment+Verifier;Exact+UTR+%2B+Amount+Matching;Flask+%E2%80%A2+SQLite+%E2%80%A2+Python" alt="Animated title: FamPay and UPI Payment Verifier" />
 
-> **Important:** Email-based matching is not proof of settlement. For money-moving or high-value workflows, use the payment provider’s authoritative API or signed webhook as the source of truth. Treat email verification as a convenience signal only.
->
-> **Credential incident:** Earlier repository versions included a mailbox credential and weak authentication defaults. If that mailbox credential was ever valid, revoke it and issue a new app password immediately. Removing a secret from the latest source does not remove it from Git history; rotate it regardless.
+### A tiny Flask service for checking payment notification emails
 
-## What changed in v8
+[![Python](https://img.shields.io/badge/Python-3.12-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
+[![Flask](https://img.shields.io/badge/Flask-3.x-111111?style=for-the-badge&logo=flask&logoColor=white)](https://flask.palletsprojects.com/)
+[![Tests](https://img.shields.io/badge/Tests-16%20passing-1F9D76?style=for-the-badge)](#tests)
+[![License](https://img.shields.io/badge/License-MIT-8B5CF6?style=for-the-badge)](LICENSE)
 
-- Removed committed/default mailbox credentials and weak admin/JWT secrets.
-- Removed unsigned base64 JWT fallback; admin login requires PyJWT, a JWT signing secret, and a bcrypt password hash.
-- Replaced fuzzy and substring UTR matching with exact normalized matching and strict input validation.
-- Replaced integer/truncated amount matching with decimal-safe currency/label matching.
-- Replaced malformed IMAP search criteria with a valid date-only search and stopped holding the shared cache lock during network calls.
-- Added atomic SQLite UTR claims, privacy-safe health output, safer CORS defaults, spoof-resistant client IP handling, and a bounded, synchronized in-process rate limiter.
-- Added regression tests for the security and correctness issues above.
+[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fsumaldevservices-alt%2Ffampay-verification-engine)
 
-## Requirements and local setup
+**Read the Vercel warning below before using real transactions.** The button is for a demo deployment, not a durable payment-verification system.
 
-Python 3.10 or newer is recommended.
+[Features](#-what-it-does) · [Quick start](#-quick-start) · [Vercel demo](#-deploy-a-demo-to-vercel) · [VPS deployment](#-deploy-to-a-vps) · [API](#-api) · [Security](#-security-and-deployment-notes)
+
+</div>
+
+---
+
+## ⚡ What it does
+
+The app scans recent Gmail payment-notification messages and checks whether the submitted transaction reference and amount appear together in a message. It normalizes separators in the transaction reference, uses exact matching rather than fuzzy guesses, and compares monetary values without dropping cents.
+
+Other safeguards include a short-lived email cache, parallel scans across configured inboxes, synchronized rate limiting, bcrypt-protected admin login, signed short-lived JWTs, and atomic local duplicate claims with SQLite.
+
+> **Payment safety:** an email is not authoritative proof that funds settled. For real checkout decisions, verify against the payment provider’s API or a signed provider webhook. Use this project as a convenience/demo unless you have independently validated the provider and deployment design.
+
+## 🚀 Quick start
+
+You need Python 3.12 or newer and a Gmail app password for a mailbox that receives the payment notifications.
 
 ```bash
 git clone https://github.com/sumaldevservices-alt/fampay-verification-engine.git
 cd fampay-verification-engine
 python3 -m venv .venv
-source .venv/bin/activate
+source .venv/bin/activate          # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
-cp .env.example .env
+cp .env.example .env               # Windows PowerShell: Copy-Item .env.example .env
 ```
 
-Set the values in `.env` using a secret manager for deployed environments. Generate a signing key and bcrypt hash locally; the password is entered without being echoed:
+Open `.env` and set `RECEIVER_EMAIL` and `RECEIVER_PASSWORD`. For admin tools, generate a random signing key and a bcrypt password hash:
 
 ```bash
 python -c 'import secrets; print(secrets.token_urlsafe(48))'
 python -c 'import bcrypt, getpass; print(bcrypt.hashpw(getpass.getpass("Admin password: ").encode(), bcrypt.gensalt()).decode())'
 ```
 
-Set the output of the first command as `JWT_SECRET` and the second as `ADMIN_PASSWORD_HASH`. Configure `RECEIVER_EMAIL` and a newly issued Gmail app password in `RECEIVER_PASSWORD`. Never commit `.env` or include secrets in issue reports.
+Put those outputs in `JWT_SECRET` and `ADMIN_PASSWORD_HASH`. The password prompt does not echo the password. `.env` is ignored by Git; never commit it or paste secrets into issues.
 
-Run locally:
+Start the app:
 
 ```bash
 python app.py
 ```
 
-The default SQLite file is `verification.sqlite3` in the current working directory. Set `DATABASE_PATH` to a durable path writable by the service account. Back up this database securely; it contains transaction references and amounts.
+Open [http://localhost:8000](http://localhost:8000). The local SQLite file defaults to `verification.sqlite3` in the current directory. Set `DATABASE_PATH` to another writable, durable file path when needed.
 
-For a single-host VPS, run behind an HTTPS reverse proxy with a persistent writable database directory, for example:
+## 🌐 Deploy a demo to Vercel
 
-```bash
-gunicorn --workers 2 --threads 4 --bind 127.0.0.1:8000 app:app
+Vercel’s current Flask runtime detects a Flask app exported as `app` from `app.py`, and installs packages from `requirements.txt`. This repository includes that entrypoint and a small `vercel.json` configuration. See Vercel’s [Flask deployment guide](https://vercel.com/docs/frameworks/backend/flask) and [Python runtime guide](https://vercel.com/docs/functions/runtimes/python).
+
+1. Click **Deploy with Vercel** above, or open Vercel and choose **New Project → Import Git Repository**.
+2. Import `sumaldevservices-alt/fampay-verification-engine`. Keep the project root at the repository root. The Flask preset should be detected automatically; leave the build and output settings at their defaults.
+3. In **Project → Settings → Environment Variables**, add the variables below. Add secrets through the dashboard, not to GitHub.
+4. Deploy. Check the deployment URL and open `/api/healthz`; a healthy response should show `{"status":"ok"}`.
+
+The repository’s `.vercelignore` keeps local environment files, SQLite data, virtual environments, and tests out of CLI uploads. For a command-line preview, install the [Vercel CLI](https://vercel.com/docs/cli), run `vercel login` and `vercel link`, then deploy with `vercel deploy`. After checking the preview, use `vercel deploy --prod` to publish it. See Vercel’s [CLI deployment workflow](https://vercel.com/docs/projects/deploy-from-cli).
+
+For a **throwaway demo only**, set:
+
+```text
+DATABASE_PATH=/tmp/verification.sqlite3
+RECEIVER_EMAIL=your-notification-inbox@example.com
+RECEIVER_PASSWORD=your-new-gmail-app-password
 ```
 
-## Configuration
+`JWT_SECRET` and `ADMIN_PASSWORD_HASH` are needed only for admin login. Generate them as shown in [Quick start](#-quick-start). Add optional Telegram and webhook variables only if you use those integrations.
 
-| Variable | Purpose |
-|---|---|
-| `RECEIVER_EMAIL`, `RECEIVER_PASSWORD` | Primary Gmail mailbox and app password. No built-in account is configured. |
-| `EXTRA_EMAILS` | Optional comma-separated `email:app-password` pairs. |
-| `DATABASE_PATH` | SQLite database file path; use a durable disk for a single host or shared SQLite-capable filesystem. |
-| `JWT_SECRET` | Random secret used to sign short-lived admin JWTs. Required for admin login. |
-| `ADMIN_PASSWORD_HASH` | bcrypt hash only; plaintext and SHA-256 passwords are rejected. |
-| `SCAN_WINDOW_MIN` | How far back to scan for email (default 15; maximum 10,080 minutes). |
-| `MAX_EMAILS` | Maximum messages to inspect (default 30; maximum 500). |
-| `MAX_WORKERS` | Parallel account scans (default 4; maximum 16). |
-| `CACHE_TTL_SEC` | In-process email cache lifetime (default 30 seconds). |
-| `RATE_LIMIT_MAX` | Per-client verification requests per 15-minute window (default 60). |
-| `ALLOWED_ORIGINS` | Optional comma-separated browser origins. Empty by default; same-origin UI works without CORS. |
-| `IP_WHITELIST`, `IP_BLACKLIST` | Optional comma-separated source IPs. Forwarded headers are not trusted. |
-| `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | Optional payment success alert destination. |
-| `WEBHOOK_URL`, `WEBHOOK_SECRET` | Optional webhook destination and HMAC-SHA256 signing secret. Webhook delivery is skipped unless both are set. |
+### Important: Vercel is demo-only for this SQLite build
 
-The rate limiter and email cache are process-local. In a reverse-proxy deployment, configure the proxy/network so the app receives the correct client address at the socket layer; do not trust arbitrary `X-Forwarded-For` headers.
+Vercel Functions have a read-only filesystem apart from temporary `/tmp` storage. `/tmp` belongs to an individual function instance and is not shared with other instances; it is also not durable after an instance stops. That means a SQLite database there can disappear or differ between instances, so duplicate prevention cannot be trusted for real payments. Vercel documents this filesystem limitation in its [Python runtime guide](https://vercel.com/docs/functions/runtimes#file-system-support).
 
-## API
+This repository does **not** yet include a hosted PostgreSQL or other shared-database adapter. Do not treat the demo deployment as durable, multi-instance, or payment-safe. For real use, run on a single host with a durable SQLite file, or first add a managed database adapter with a unique constraint and a distributed rate limiter.
 
-### `POST /api/verify`
+## 🖥️ Deploy to a VPS
 
-Transaction references are sent in JSON, not URL query parameters, to reduce exposure in access logs.
+A VPS with persistent disk is the simplest currently supported production-like deployment shape. Put secrets in the host’s secret manager or a protected `.env` file, and point SQLite to a durable directory writable by the service account.
 
 ```bash
-curl -X POST http://localhost:8000/api/verify \
+sudo mkdir -p /var/lib/fampay-verifier
+sudo chown "$USER":"$USER" /var/lib/fampay-verifier
+# In .env, set DATABASE_PATH=/var/lib/fampay-verifier/verified.sqlite3
+
+gunicorn --workers 1 --threads 4 --bind 127.0.0.1:8000 app:app
+```
+
+Put Nginx or another HTTPS reverse proxy in front of Gunicorn. Keep the SQLite file on persistent disk and back it up securely. Use a single Gunicorn worker if you need one shared in-process rate limiter; SQLite’s unique constraint still protects duplicate claims between local workers that share the same database file.
+
+## 📡 API
+
+### Verify a payment
+
+`POST /api/verify`
+
+The browser UI sends transaction IDs in a JSON body, not a URL, to avoid exposing them in URL access logs.
+
+```bash
+curl -X POST https://your-domain.example/api/verify \
   -H 'Content-Type: application/json' \
   -d '{"txn_id":"412345678901","amount":"99.00"}'
 ```
 
-The transaction ID must normalize to 8–22 letters or digits. Amounts must be positive and have at most two decimal places. A success response contains `status`, `message`, normalized `utr`, `confidence`, and `response_time_ms`; mailbox addresses are never returned. A UTR already claimed in the configured database is rejected.
+Transaction IDs must normalize to 8–22 letters or digits. Amounts must be positive and have at most two decimal places. The service returns success only when an exact normalized reference and matching amount are found in a recent email. It does not return mailbox addresses.
 
-### `GET /api/healthz`
+### Health check
 
-Returns a minimal health status and checks that SQLite is accessible. It does not reveal mailbox counts or transaction totals.
+`GET /api/healthz` checks that the app can access its configured SQLite file. It returns a minimal status and does not reveal mailbox or transaction counts.
 
-### Admin endpoints
+### Admin
 
-`POST /api/auth/login` accepts `{"password":"..."}` and returns a short-lived signed JWT when correctly configured. Send it as `Authorization: Bearer <token>` to `GET /api/admin/stats`. Admin stats require the JWT and database access.
+`POST /api/auth/login` accepts `{"password":"..."}` and returns a short-lived JWT when bcrypt and JWT secrets are configured correctly. Send it as `Authorization: Bearer <token>` to `GET /api/admin/stats`.
 
-## Tests
+## 🧪 Tests
+
+The regression suite uses fake IMAP responses and temporary SQLite databases. It does not contact Gmail or send notifications.
 
 ```bash
 python -m unittest discover -s tests -v
 ```
 
-The tests use fake IMAP input and temporary SQLite databases; they do not connect to Gmail or send notifications.
+## 🔐 Security and deployment notes
 
-## Deployment limitations
+- Earlier repository history contained a mailbox credential and weak auth defaults. If that mailbox password was real, revoke it and create a new app password. Removing it from the latest source does not erase old commits.
+- Use a mailbox dedicated to payment notifications and grant the minimum access needed.
+- Keep `JWT_SECRET`, mailbox passwords, Telegram tokens, and webhook secrets outside source control.
+- CORS is disabled by default. Set `ALLOWED_ORIGINS` to exact origins only if a separate browser frontend needs cross-origin access.
+- The email cache and rate limiter are process-local. Behind a proxy, make sure the app receives the real client IP from a trusted proxy; arbitrary forwarding headers are ignored.
+- A single host with persistent SQLite is supported; serverless or multi-region execution needs shared durable storage before duplicate protection can be relied on.
 
-Gunicorn can run the app on a single VPS. For local multi-worker deployments, SQLite’s unique constraint provides atomic duplicate claims when all workers use the same durable database file. The in-process rate limiter/cache are still per worker.
+## 🔗 References
 
-The included `vercel.json` is retained for compatibility, but **a local SQLite file on serverless/ephemeral storage is not a cross-instance durable database**. Do not rely on duplicate prevention there. Before using a multi-instance serverless deployment for real transactions, replace `storage.py` with a managed database adapter that supports transactions/unique constraints and use a distributed rate limiter. This repository does not yet include that adapter.
+- [Deploy a Flask app on Vercel](https://vercel.com/docs/frameworks/backend/flask)
+- [Python runtime and filesystem behavior](https://vercel.com/docs/functions/runtimes/python)
+- [Vercel CLI deployment workflow](https://vercel.com/docs/projects/deploy-from-cli)
+- [Flask documentation](https://flask.palletsprojects.com/)
 
-Also ensure that the mailbox, JWT, admin hash, webhook, and Telegram secrets are rotated and stored outside source control. HTTPS and least-privilege mailbox access are required for any deployment.
+---
+
+<div align="center">
+
+**Built for readable verification. Designed to fail closed.**
+
+</div>

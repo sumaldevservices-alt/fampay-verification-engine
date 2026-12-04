@@ -1,15 +1,8 @@
 {
-  "version": 2,
-  "builds": [
-    {
-      "src": "app.py",
-      "use": "@vercel/python"
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "functions": {
+    "app.py": {
+      "excludeFiles": "{tests/**,__pycache__/**,**/*.pyc}"
     }
-  ],
-  "routes": [
-    {
-      "src": "/(.*)",
-      "destination": "app.py"
-    }
-  ]
+  }
 }
