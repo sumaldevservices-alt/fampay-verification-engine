@@ -1,26 +1,25 @@
-"""
-UPI Payment Verifier v7.1 — ⚡ ULTRA-FAST EDITION (Production Ready)
-===================================================================
-• Concurrent multi-account scanning (ThreadPoolExecutor)
-• Smart email caching (30s TTL)
-• Precompiled UTR & amount regex patterns
-• Early-exit optimization
-• Anti-replay / double-spend protection
-• Telegram & HMAC Webhook alerts
-• Dual deployment ready (Vercel Serverless + VPS Gunicorn)
+"""FamPay/UPI payment-email verifier.
+
+The application performs exact transaction-reference and amount matching,
+uses SQLite for atomic local duplicate claims, and fails closed when security
+credentials are not configured. See README.md for deployment limitations.
 """
 
 from __future__ import annotations
 
-import re, os, time, hmac, hashlib, base64, json, uuid, html as html_mod
-import imaplib, email, email.utils, datetime, difflib, logging
+import re, os, time, hmac, hashlib, json, uuid, html as html_mod
+import imaplib, email, email.utils, datetime, logging
 from html.parser import HTMLParser
 from functools import wraps, lru_cache
-from typing import Any
+from decimal import Decimal, InvalidOperation
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from threading import Lock
 
 from flask import Flask, request, jsonify, render_template_string, g, Response
+import storage
+from dotenv import load_dotenv
+
+load_dotenv()
 
 # ── Optional Dependencies ──────────────────────────────────────────────
 try:
@@ -28,12 +27,6 @@ try:
     HAS_JWT = True
 except ImportError:
     HAS_JWT = False
-
-try:
-    import pyotp
-    HAS_TOTP = True
-except ImportError:
-    HAS_TOTP = False
 
 try:
     import bcrypt as _bcrypt
@@ -53,27 +46,35 @@ except ImportError:
 
 app = Flask(__name__)
 logging.basicConfig(level=logging.INFO)
-logger = logging.getLogger("upi-verifier-v7.1-fast")
+logger = logging.getLogger("upi-verifier")
+
+def _env_int(name: str, default: int, minimum: int, maximum: int) -> int:
+    try:
+        value = int(os.getenv(name, str(default)))
+    except (TypeError, ValueError):
+        logger.warning("Invalid %s; using the default value.", name)
+        value = default
+    return min(max(value, minimum), maximum)
 
 CFG = {
-    "receiver_email":    os.getenv("RECEIVER_EMAIL", "sumal.dev.services@gmail.com"),
-    "receiver_password": os.getenv("RECEIVER_PASSWORD", "tbmq nter xfxe nyee"),
+    # Credentials and signing keys intentionally have no insecure defaults.
+    "receiver_email":    os.getenv("RECEIVER_EMAIL", "").strip(),
+    "receiver_password": os.getenv("RECEIVER_PASSWORD", ""),
     "extra_emails":      os.getenv("EXTRA_EMAILS", ""),
-    "jwt_secret":        os.getenv("JWT_SECRET", "CHANGE_ME_in_vercel_env_vars_v7"),
-    "admin_pw_hash":     os.getenv("ADMIN_PASSWORD_HASH", "sumal@1989"),
-    "totp_secret":       os.getenv("TOTP_SECRET", ""),
+    "jwt_secret":        os.getenv("JWT_SECRET", ""),
+    "admin_pw_hash":     os.getenv("ADMIN_PASSWORD_HASH", ""),
     "tg_token":          os.getenv("TELEGRAM_BOT_TOKEN", ""),
     "tg_chat":           os.getenv("TELEGRAM_CHAT_ID", ""),
-    "webhook_secret":    os.getenv("WEBHOOK_SECRET", "wh-secret-change-me"),
+    "webhook_secret":    os.getenv("WEBHOOK_SECRET", ""),
     "webhook_url":       os.getenv("WEBHOOK_URL", ""),
-    "allowed_origins":   [o.strip() for o in os.getenv("ALLOWED_ORIGINS", "*").split(",") if o.strip()],
+    "allowed_origins":   [o.strip() for o in os.getenv("ALLOWED_ORIGINS", "").split(",") if o.strip()],
     "ip_whitelist":      [i.strip() for i in os.getenv("IP_WHITELIST", "").split(",") if i.strip()],
     "ip_blacklist":      [i.strip() for i in os.getenv("IP_BLACKLIST", "").split(",") if i.strip()],
-    "scan_min":          int(os.getenv("SCAN_WINDOW_MIN", "15")),
-    "max_emails":        int(os.getenv("MAX_EMAILS", "30")),
-    "rate_max":          int(os.getenv("RATE_LIMIT_MAX", "60")),
-    "cache_ttl":         int(os.getenv("CACHE_TTL_SEC", "30")),
-    "max_workers":       int(os.getenv("MAX_WORKERS", "4")),
+    "scan_min":          _env_int("SCAN_WINDOW_MIN", 15, 1, 10080),
+    "max_emails":        _env_int("MAX_EMAILS", 30, 1, 500),
+    "rate_max":          _env_int("RATE_LIMIT_MAX", 60, 1, 10000),
+    "cache_ttl":         _env_int("CACHE_TTL_SEC", 30, 0, 3600),
+    "max_workers":       _env_int("MAX_WORKERS", 4, 1, 16),
 }
 
 def _get_accounts() -> list[tuple[str, str]]:
@@ -92,12 +93,11 @@ def _get_accounts() -> list[tuple[str, str]]:
 #  IN-MEMORY STORES & CACHING
 # ═══════════════════════════════════════════════════════════════════════════
 
-VERIFIED_UTRS:  dict[str, dict]   = {}
 RATE_STORE:     dict[str, list]   = {}
-REFRESH_TOKENS: dict[str, dict]   = {}
 AUDIT_LOG:      list[dict]        = []
 EMAIL_CACHE:    dict[str, dict]   = {}
 CACHE_LOCK = Lock()
+RATE_LOCK = Lock()
 
 MAX_AUDIT = 500
 
@@ -108,7 +108,6 @@ MAX_AUDIT = 500
 SECURITY_HEADERS = {
     "X-Content-Type-Options":    "nosniff",
     "X-Frame-Options":           "DENY",
-    "X-XSS-Protection":          "1; mode=block",
     "Referrer-Policy":           "strict-origin-when-cross-origin",
     "Permissions-Policy":        "geolocation=(), microphone=(), camera=()",
     "Content-Security-Policy":   (
@@ -116,7 +115,6 @@ SECURITY_HEADERS = {
         "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
         "connect-src 'self'; frame-ancestors 'none'"
     ),
-    "Strict-Transport-Security": "max-age=63072000; includeSubDomains; preload",
     "Cross-Origin-Opener-Policy":"same-origin",
     "Cross-Origin-Resource-Policy": "same-origin",
 }
@@ -127,13 +125,17 @@ def apply_headers(resp: Response) -> Response:
         resp.headers[k] = v
     origin = request.headers.get("Origin", "")
     allowed = CFG["allowed_origins"]
-    if "*" in allowed or origin in allowed:
-        resp.headers["Access-Control-Allow-Origin"]  = origin or "*"
+    if "*" in allowed:
+        # Wildcard CORS must not be combined with credentialed requests.
+        resp.headers["Access-Control-Allow-Origin"] = "*"
+    elif origin and origin in allowed:
+        resp.headers["Access-Control-Allow-Origin"] = origin
+        resp.headers.add("Vary", "Origin")
     resp.headers["Access-Control-Allow-Methods"]     = "GET,POST,OPTIONS"
-    resp.headers["Access-Control-Allow-Headers"]     = "Content-Type,Authorization,X-Api-Key"
-    resp.headers["Access-Control-Allow-Credentials"] = "true"
+    resp.headers["Access-Control-Allow-Headers"]     = "Content-Type,Authorization"
     resp.headers["Access-Control-Max-Age"]           = "3600"
-    resp.headers["Server"]                           = "UPIVerifier/7.1-Fast"
+    if request.is_secure:
+        resp.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
     return resp
 
 @app.before_request
@@ -158,23 +160,22 @@ def _audit(event: str, data: dict | None = None):
         AUDIT_LOG.pop(0)
 
 def _client_ip() -> str:
-    for h in ("X-Forwarded-For", "CF-Connecting-IP", "X-Real-IP"):
-        v = request.headers.get(h)
-        if v:
-            return v.split(",")[0].strip()
+    # Forwarding headers are attacker-controlled unless a trusted proxy is configured.
     return request.remote_addr or "unknown"
 
 def _check_rate(ip: str, max_req: int, window: int = 900) -> tuple[bool, int]:
     now = time.time()
-    hits = RATE_STORE.get(ip, [])
-    hits = [t for t in hits if now - t < window]
-    remaining = max(0, max_req - len(hits))
-    if len(hits) >= max_req:
+    with RATE_LOCK:
+        if ip not in RATE_STORE and len(RATE_STORE) >= 10000:
+            RATE_STORE.pop(next(iter(RATE_STORE)))
+        hits = [t for t in RATE_STORE.get(ip, []) if now - t < window]
+        remaining = max(0, max_req - len(hits))
+        if len(hits) >= max_req:
+            RATE_STORE[ip] = hits
+            return False, 0
+        hits.append(now)
         RATE_STORE[ip] = hits
-        return False, 0
-    hits.append(now)
-    RATE_STORE[ip] = hits
-    return True, remaining - 1
+        return True, remaining - 1
 
 def rate_limit(max_req: int | None = None, window: int = 900):
     def decorator(fn):
@@ -206,35 +207,19 @@ def rate_limit(max_req: int | None = None, window: int = 900):
     return decorator
 
 # ═══════════════════════════════════════════════════════════════════════════
-#  INPUT SANITIZATION
-# ═══════════════════════════════════════════════════════════════════════════
-
-@lru_cache(maxsize=512)
-def _sanitize(val: str) -> str:
-    val = html_mod.escape(val)
-    val = re.sub(r'[<>"\';\\]', '', val)
-    val = re.sub(r'[\x00-\x1f\x7f]', '', val)
-    val = re.sub(r'\s+', ' ', val).strip()
-    return val[:512]
-
-@lru_cache(maxsize=256)
-def _sanitize_amount(val: str) -> str:
-    return re.sub(r'[^0-9.]', '', val)[:12]
-
-# ═══════════════════════════════════════════════════════════════════════════
 #  JWT AUTHENTICATION
 # ═══════════════════════════════════════════════════════════════════════════
 
 def _make_jwt(payload: dict, expiry_seconds: int = 900) -> str:
-    if not HAS_JWT:
-        return base64.b64encode(json.dumps({**payload, "exp": time.time() + expiry_seconds}).encode()).decode()
+    if not HAS_JWT or len(CFG["jwt_secret"]) < 32:
+        raise RuntimeError("JWT authentication is not configured.")
     payload = {**payload, "exp": time.time() + expiry_seconds, "iat": time.time(), "jti": str(uuid.uuid4())}
     return _jwt.encode(payload, CFG["jwt_secret"], algorithm="HS256")
 
 def _decode_jwt(token: str) -> dict | None:
     try:
-        if not HAS_JWT:
-            return json.loads(base64.b64decode(token + "==").decode())
+        if not HAS_JWT or len(CFG["jwt_secret"]) < 32:
+            return None
         return _jwt.decode(token, CFG["jwt_secret"], algorithms=["HS256"])
     except Exception:
         return None
@@ -243,7 +228,7 @@ def require_admin(fn):
     @wraps(fn)
     def wrapper(*args, **kwargs):
         auth = request.headers.get("Authorization", "")
-        token = auth[7:] if auth.startswith("Bearer ") else request.headers.get("X-Api-Key", "")
+        token = auth[7:] if auth.startswith("Bearer ") else ""
         if not token:
             return jsonify({"status": "error", "message": "Admin auth required."}), 401
         payload = _decode_jwt(token)
@@ -270,7 +255,7 @@ def _telegram(msg: str):
         pass
 
 def _fire_webhook(event: str, data: dict):
-    if not HAS_REQUESTS or not CFG["webhook_url"]:
+    if not HAS_REQUESTS or not CFG["webhook_url"] or not CFG["webhook_secret"]:
         return
     payload = {"event": event, "ts": datetime.datetime.utcnow().isoformat() + "Z", **data}
     try:
@@ -321,31 +306,49 @@ def _extract_utrs(text: str) -> tuple:
                 seen[val] = max(seen.get(val, 0), base_conf)
     return tuple(sorted([{"value": v, "confidence": c} for v, c in seen.items()], key=lambda x: -x["confidence"]))
 
+def _parse_amount(value: str) -> Decimal | None:
+    raw = str(value).strip()
+    if not re.fullmatch(r"(?:\d{1,12}|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?", raw):
+        return None
+    if len(raw.replace(",", "").partition(".")[0]) > 12:
+        return None
+    try:
+        amount = Decimal(raw.replace(",", ""))
+    except InvalidOperation:
+        return None
+    return amount if amount.is_finite() and amount > 0 else None
+
+
 @lru_cache(maxsize=256)
 def _amount_variants(amt: str) -> tuple:
-    try:
-        f = float(amt)
-        n = int(f)
-    except ValueError:
+    amount = _parse_amount(amt)
+    if amount is None:
         return ()
-    return tuple([
-        f"₹{n}", f"₹ {n}", f"₹{f:.2f}", f"rs.{n}", f"rs. {n}", f"rs {n}",
-        f"inr {n}", f"inr{n}", f" {n}.00", f"amount {n}", f"amount: {n}",
-        f"amount ₹{n}", str(n), f"{f:.2f}",
-    ])
+    representations = {format(amount.normalize(), "f"), format(amount.quantize(Decimal("0.01")), "f")}
+    if amount == amount.to_integral_value():
+        representations.add(format(amount.quantize(Decimal("1")), "f"))
+    numeric_forms = set()
+    for representation in representations:
+        whole, dot, fraction = representation.partition(".")
+        grouped = f"{int(whole):,}"
+        for integer_part in {whole, grouped}:
+            suffix = f"\\.{re.escape(fraction)}" if dot else ""
+            if not dot and amount == amount.to_integral_value():
+                suffix = r"(?:\.0{1,2})?"
+            numeric_forms.add(re.escape(integer_part) + suffix)
+    number = rf"(?<![\d.,])(?:{'|'.join(sorted(numeric_forms, key=len, reverse=True))})(?![\d.]|,\d)"
+    currency = rf"(?:₹\s*|\bINR\s*|\bRs\.?\s*){number}"
+    labeled = rf"\b(?:amount|amt|credited|received)\b\s*(?:is|of|:|=|-)?\s*(?:(?:₹|INR\b|Rs\.?)\s*)?{number}"
+    return (re.compile(currency, re.IGNORECASE), re.compile(labeled, re.IGNORECASE))
 
 def _fuzzy_match(user_utr: str, candidates: tuple) -> dict | None:
     u = _norm_utr(user_utr)
-    best_score, best_cand = 0.0, None
+    if not re.fullmatch(r"[A-Z0-9]{8,22}", u):
+        return None
     for cand in candidates:
         cv = cand["value"]
-        if u == cv or u in cv or cv in u:
+        if u == cv:
             return {**cand, "confidence": min(100, cand["confidence"] + 5), "match_type": "exact"}
-        ratio = difflib.SequenceMatcher(None, u, cv).ratio()
-        if ratio > best_score:
-            best_score, best_cand = ratio, cand
-    if best_score >= 0.82 and best_cand:
-        return {**best_cand, "confidence": int(best_cand["confidence"] * best_score), "match_type": "fuzzy"}
     return None
 
 class _Stripper(HTMLParser):
@@ -395,10 +398,12 @@ def _get_body(msg) -> str:
 # ═══════════════════════════════════════════════════════════════════════════
 
 def _fetch_recent_ids(mail, minutes: int) -> list[bytes]:
-    since = (datetime.datetime.utcnow() - datetime.timedelta(days=1)).strftime('%d-%b-%Y')
-    query = f'(OR OR OR OR OR FROM "fampay" TEXT "upi" TEXT "credited" TEXT "payment" TEXT "received" SINCE {since})'
+    days = max(1, (minutes + 1439) // 1440)
+    since = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days)).strftime('%d-%b-%Y')
     try:
-        ok, data = mail.search(None, query)
+        # A date-only search is valid IMAP syntax; provider-specific keyword
+        # search expressions previously made Gmail reject the request.
+        ok, data = mail.search(None, f"(SINCE {since})")
         if ok != 'OK' or not data[0]:
             return []
         all_ids = data[0].split()
@@ -430,33 +435,47 @@ def _fetch_recent_ids(mail, minutes: int) -> list[bytes]:
 def _scan_single_account(email_addr: str, password: str, amount_keys: tuple, user_utr: str, minutes: int) -> dict | None:
     with CACHE_LOCK:
         cached = EMAIL_CACHE.get(email_addr)
-        if cached and (time.time() - cached["ts"]) < CFG["cache_ttl"]:
+        if (cached and cached.get("minutes") == minutes
+                and (time.time() - cached["ts"]) < CFG["cache_ttl"]):
             emails = cached["emails"]
         else:
-            emails = []
-            try:
-                conn = imaplib.IMAP4_SSL("imap.gmail.com", timeout=10)
-                conn.login(email_addr, password.replace(' ', ''))
-                conn.select('inbox')
-                ids = _fetch_recent_ids(conn, minutes)
-                if ids:
-                    _, mdata = conn.fetch(b','.join(ids), '(RFC822)')
-                    for item in mdata:
-                        if isinstance(item, tuple):
-                            try:
-                                msg = email.message_from_bytes(item[1])
-                                emails.append({"body": _get_body(msg)})
-                            except Exception:
-                                pass
-                conn.logout()
-                EMAIL_CACHE[email_addr] = {"ts": time.time(), "emails": emails}
-            except Exception as e:
-                logger.error(f"IMAP error {email_addr}: {e}")
-                return None
+            emails = None
+
+    # Do not hold the global cache lock while waiting on IMAP; that had
+    # silently serialized all accounts despite the thread pool.
+    if emails is None:
+        fetched = []
+        conn = None
+        try:
+            conn = imaplib.IMAP4_SSL("imap.gmail.com", timeout=10)
+            conn.login(email_addr, password.replace(' ', ''))
+            conn.select('inbox')
+            ids = _fetch_recent_ids(conn, minutes)
+            if ids:
+                _, mdata = conn.fetch(b','.join(ids), '(RFC822)')
+                for item in mdata:
+                    if isinstance(item, tuple):
+                        try:
+                            msg = email.message_from_bytes(item[1])
+                            fetched.append({"body": _get_body(msg)})
+                        except Exception:
+                            logger.warning("Skipping an unreadable payment-notification message")
+        except Exception:
+            logger.exception("IMAP scan failed for a configured account")
+            return None
+        finally:
+            if conn is not None:
+                try:
+                    conn.logout()
+                except Exception:
+                    pass
+        emails = fetched
+        with CACHE_LOCK:
+            EMAIL_CACHE[email_addr] = {"ts": time.time(), "minutes": minutes, "emails": emails}
 
     for em in emails:
         body_lower = em["body"].lower()
-        if not any(k in body_lower for k in amount_keys):
+        if not any(pattern.search(body_lower) for pattern in amount_keys):
             continue
         candidates = _extract_utrs(em["body"])
         if not candidates:
@@ -467,16 +486,27 @@ def _scan_single_account(email_addr: str, password: str, amount_keys: tuple, use
     return None
 
 def verify_payment(amount_str: str, user_utr: str) -> dict:
+    parsed_amount = _parse_amount(amount_str)
+    norm_user = _norm_utr(user_utr)
+    if not parsed_amount:
+        return {"status": "error", "message": "Amount must be a positive value with at most two decimal places.", "utr": None, "confidence": 0}
+    if not re.fullmatch(r"[A-Z0-9]{8,22}", norm_user):
+        return {"status": "error", "message": "Transaction ID must contain 8 to 22 letters or digits.", "utr": None, "confidence": 0}
+    amount_str = format(parsed_amount.quantize(Decimal("0.01")), "f")
     amount_keys = _amount_variants(amount_str)
     if not amount_keys:
         return {"status": "error", "message": "Invalid amount.", "utr": None, "confidence": 0}
 
     accounts = _get_accounts()
     if not accounts:
-        return {"status": "error", "message": "No email configured in environment.", "utr": None, "confidence": 0}
+        return {"status": "error", "message": "No email account is configured.", "utr": None, "confidence": 0, "http_status": 503}
 
-    norm_user = _norm_utr(user_utr)
-    if norm_user in VERIFIED_UTRS:
+    try:
+        already_verified = storage.is_verified(norm_user)
+    except Exception:
+        logger.exception("Unable to read verified-UTR storage")
+        return {"status": "error", "message": "Verification storage is unavailable.", "utr": None, "confidence": 0, "http_status": 503}
+    if already_verified:
         return {"status": "error", "message": "This UTR already verified (anti double-spend).", "utr": norm_user, "confidence": 100}
 
     with ThreadPoolExecutor(max_workers=min(len(accounts), CFG["max_workers"])) as executor:
@@ -485,18 +515,27 @@ def verify_payment(amount_str: str, user_utr: str) -> dict:
             for acc, pwd in accounts
         }
         for future in as_completed(futures):
-            res = future.result()
+            try:
+                res = future.result()
+            except Exception:
+                logger.exception("Unexpected payment scan failure")
+                continue
             if res:
                 utr = res["value"]
-                VERIFIED_UTRS[utr] = {"amount": amount_str, "ts": datetime.datetime.utcnow().isoformat() + "Z", "account": res["account"]}
+                try:
+                    claimed = storage.claim_verified(utr, amount_str)
+                except Exception:
+                    logger.exception("Unable to persist verified UTR")
+                    return {"status": "error", "message": "Verification storage is unavailable.", "utr": None, "confidence": 0, "http_status": 503}
+                if not claimed:
+                    return {"status": "error", "message": "This UTR was already verified by another request.", "utr": utr, "confidence": 100}
                 _telegram(f"<b>✅ Payment Verified</b>\nAmount: ₹{amount_str}\nUTR: <code>{utr}</code>")
                 _fire_webhook("payment.verified", {"amount": amount_str, "utr": utr, "confidence": res["confidence"]})
                 return {
                     "status": "success",
                     "message": "✅ Payment Verified Successfully!",
                     "utr": utr,
-                    "confidence": res["confidence"],
-                    "account": res["account"]
+                    "confidence": res["confidence"]
                 }
 
     return {"status": "error", "message": "Payment not found across configured accounts.", "utr": None, "confidence": 0}
@@ -511,52 +550,74 @@ def home():
 
 @app.route('/api/healthz')
 def healthz():
+    try:
+        storage.verified_count()
+    except Exception:
+        logger.exception("Health check failed: verification storage is unavailable")
+        return jsonify({"status": "error", "message": "Verification storage is unavailable."}), 503
     return jsonify({
         "status": "ok",
-        "version": "7.1.0-ultrafast",
-        "accounts": len(_get_accounts()),
-        "verified_utrs": len(VERIFIED_UTRS),
-        "ts": datetime.datetime.utcnow().isoformat() + "Z"
+        "version": "8.0.0-secure"
     })
 
-@app.route('/api/verify', methods=['GET', 'POST'])
+@app.route('/api/verify', methods=['POST'])
 @rate_limit(max_req=60)
 def api_verify():
-    if request.method == 'GET':
-        txn_id = _sanitize(request.args.get('txn_id', ''))
-        amount = _sanitize_amount(request.args.get('amount', ''))
-    else:
-        body = request.get_json(force=True, silent=True) or {}
-        txn_id = _sanitize(str(body.get('txn_id', '')))
-        amount = _sanitize_amount(str(body.get('amount', '')))
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return jsonify({"status": "error", "message": "JSON request body must be an object."}), 400
+    txn_id = str(body.get('txn_id', ''))
+    amount = str(body.get('amount', ''))
 
-    if not txn_id or not amount:
+    if not txn_id.strip() or not amount.strip():
         return jsonify({"status": "error", "message": "txn_id and amount required."}), 400
+    if not re.fullmatch(r"[A-Za-z0-9\s-]{8,32}", txn_id.strip()):
+        return jsonify({"status": "error", "message": "Transaction ID must contain 8 to 22 letters or digits, optionally separated by spaces or hyphens."}), 400
+    parsed_amount = _parse_amount(amount)
+    if parsed_amount is None:
+        return jsonify({"status": "error", "message": "Amount must be a positive value with at most two decimal places."}), 400
 
     start = time.time()
-    result = verify_payment(amount, txn_id)
+    result = verify_payment(format(parsed_amount.quantize(Decimal("0.01")), "f"), txn_id)
     result["response_time_ms"] = round((time.time() - start) * 1000, 1)
 
-    code = 200 if result["status"] == "success" else 400
+    code = result.pop("http_status", 200 if result["status"] == "success" else 400)
     return jsonify(result), code
 
 @app.route('/api/auth/login', methods=['POST'])
 @rate_limit(max_req=10)
 def auth_login():
-    data = request.get_json(force=True, silent=True) or {}
-    pw = str(data.get('password', ''))
-    if pw != CFG["admin_pw_hash"] and hashlib.sha256(pw.encode()).hexdigest() != CFG["admin_pw_hash"]:
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"status": "error", "message": "JSON request body must be an object."}), 400
+    pw = str(data.get("password", ""))
+    stored_hash = CFG["admin_pw_hash"]
+    if not stored_hash or len(CFG["jwt_secret"]) < 32 or not HAS_BCRYPT or not HAS_JWT:
+        return jsonify({"status": "error", "message": "Admin authentication is not configured."}), 503
+    try:
+        valid = _bcrypt.checkpw(pw.encode("utf-8"), stored_hash.encode("utf-8"))
+    except (ValueError, TypeError):
+        valid = False
+    if not valid:
         return jsonify({"status": "error", "message": "Invalid password."}), 401
 
-    token = _make_jwt({"user": "admin", "role": "admin"}, 900)
+    try:
+        token = _make_jwt({"user": "admin", "role": "admin"}, 900)
+    except RuntimeError:
+        return jsonify({"status": "error", "message": "Admin authentication is not configured."}), 503
     return jsonify({"status": "success", "access_token": token})
 
 @app.route('/api/admin/stats')
 @require_admin
 def admin_stats():
+    try:
+        verified_count = storage.verified_count()
+    except Exception:
+        logger.exception("Unable to read verified-UTR statistics")
+        return jsonify({"status": "error", "message": "Verification storage is unavailable."}), 503
     return jsonify({
         "status": "ok",
-        "verified_utrs": len(VERIFIED_UTRS),
+        "verified_utrs": verified_count,
         "cache_entries": len(EMAIL_CACHE),
         "accounts": len(_get_accounts())
     })
@@ -570,7 +631,7 @@ _HTML_UI = r"""<!DOCTYPE html>
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>⚡ UPI & FamPay Verifier v7.1</title>
+<title>UPI &amp; FamPay Verifier v8.0</title>
 <style>
 *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
 body{font-family:'Segoe UI',system-ui,sans-serif;background:#060d1a;color:#e2e8f0;
@@ -599,7 +660,7 @@ button:hover{opacity:.9}
 <body>
 <div class="card">
   <h2>⚡ UPI / FamPay Verifier</h2>
-  <p class="sub">Ultra-Fast Edition v7.1</p>
+  <p class="sub">Payment verification service v8.0</p>
   <div class="field">
     <label>Transaction / UTR ID</label>
     <input id="txn" type="text" placeholder="e.g. 412345678901">
@@ -620,19 +681,23 @@ async function go(){
   if(!txn || !amt) return;
   btn.disabled = true;
   btn.textContent = 'Scanning...';
-  st.className = 'ld'; st.style.display = 'block'; st.innerHTML = '⚡ Scanning accounts in parallel...';
+  st.className = 'ld'; st.style.display = 'block'; st.textContent = 'Scanning configured accounts...';
   try {
-    const r = await fetch(`/api/verify?txn_id=${encodeURIComponent(txn)}&amount=${encodeURIComponent(amt)}`);
+    const r = await fetch('/api/verify', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({txn_id: txn, amount: amt})
+    });
     const d = await r.json();
     if(d.status === 'success'){
       st.className = 'ok';
-      st.innerHTML = `✅ ${d.message}<br>UTR: <b>${d.utr}</b><div class="timing">Speed: ${d.response_time_ms}ms</div>`;
+      st.textContent = `${d.message} UTR: ${d.utr} — ${d.response_time_ms} ms`;
     } else {
       st.className = 'err';
-      st.innerHTML = '❌ ' + (d.message || 'Not found');
+      st.textContent = d.message || 'Not found';
     }
   } catch(e){
-    st.className = 'err'; st.innerHTML = '❌ Network error';
+    st.className = 'err'; st.textContent = 'Network error';
   } finally {
     btn.disabled = false; btn.textContent = 'Verify Payment';
   }

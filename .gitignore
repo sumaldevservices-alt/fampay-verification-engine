@@ -57,6 +57,11 @@ env/
 .env.local
 *.env
 
+# Local payment-verification data
+*.sqlite
+*.sqlite3
+*.db
+
 # Logs
 *.log
 logs/

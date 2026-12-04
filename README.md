@@ -1,249 +1,112 @@
- <div align="center">
+# FamPay / UPI Payment Verification Engine
 
-# ⚡ FamPay & UPI Payment Verification Engine
+A Flask service that checks a submitted transaction reference and amount against recent payment-notification emails in Gmail accounts configured by the operator. It uses exact reference matching, context-aware amount matching, a short in-memory email cache, and an SQLite unique constraint for local duplicate claims.
 
-### **V7.1 — Ultra-Fast Automated Payment Verification Gateway**
+> **Important:** Email-based matching is not proof of settlement. For money-moving or high-value workflows, use the payment provider’s authoritative API or signed webhook as the source of truth. Treat email verification as a convenience signal only.
+>
+> **Credential incident:** Earlier repository versions included a mailbox credential and weak authentication defaults. If that mailbox credential was ever valid, revoke it and issue a new app password immediately. Removing a secret from the latest source does not remove it from Git history; rotate it regardless.
 
-[![Python](https://img.shields.io/badge/Python-3.8%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
-[![Flask](https://img.shields.io/badge/Flask-3.0%2B-black?style=for-the-badge&logo=flask)](https://flask.palletsprojects.com/)
-[![Deployment](https://img.shields.io/badge/Deployment-VPS%20%7C%20Vercel-black?style=for-the-badge&logo=vercel)](https://vercel.com/)
-[![License](https://img.shields.io/badge/License-MIT-yellow?style=for-the-badge)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-7.1-blueviolet?style=for-the-badge)]()
+## What changed in v8
 
-**A high-performance payment verification gateway designed for automated UPI transaction matching, concurrent email scanning, duplicate transaction protection, and real-time notifications.**
+- Removed committed/default mailbox credentials and weak admin/JWT secrets.
+- Removed unsigned base64 JWT fallback; admin login requires PyJWT, a JWT signing secret, and a bcrypt password hash.
+- Replaced fuzzy and substring UTR matching with exact normalized matching and strict input validation.
+- Replaced integer/truncated amount matching with decimal-safe currency/label matching.
+- Replaced malformed IMAP search criteria with a valid date-only search and stopped holding the shared cache lock during network calls.
+- Added atomic SQLite UTR claims, privacy-safe health output, safer CORS defaults, spoof-resistant client IP handling, and a bounded, synchronized in-process rate limiter.
+- Added regression tests for the security and correctness issues above.
 
-[🚀 Quick Deploy](#-quick-deployment) • [⚙️ Configuration](#-environment-configuration) • [📡 API Docs](#-api-documentation) • [🛠️ VPS Setup](#️-ubuntu-vps-deployment) • [🔐 Security](#-security)
+## Requirements and local setup
 
-<br/>
-
-**Repository**
-
-[sumaldevservices-alt/fampay-verification-engine](https://github.com/sumaldevservices-alt/fampay-verification-engine)
-
-</div>
-
----
-
-## ✨ Overview
-
-The **FamPay & UPI Payment Verification Engine v7.1** is an automated payment verification system built using Python and Flask.
-
-It is designed to simplify payment verification by checking transaction information against authorized payment notification emails.
-
-### ⚡ Core Features
-
-| Feature | Description |
-|---|---|
-| ⚡ Parallel Scanning | Concurrent scanning across configured email accounts |
-| 💾 Smart Cache | In-memory caching to reduce repeated IMAP requests |
-| 🎯 UTR Matching | Transaction reference and amount matching |
-| 🛡️ Duplicate Protection | Prevents reuse of previously verified UTRs |
-| 🚀 Fast Responses | Optimized matching and early-exit processing |
-| 📩 Telegram Alerts | Automated payment notifications |
-| 🔔 Webhook Support | External application integration |
-| 🔐 Security Headers | HTTP security headers and CSP |
-| ⏱️ Rate Limiting | Configurable request throttling |
-
-*Performance depends on email provider response times, network latency, account count, and deployment resources. Security protections require persistent storage and appropriate production configuration.*
-
----
-
-## 🏛️ System Architecture
-
-```mermaid
-flowchart TD
-    A["Client / Checkout"] --> B["Flask API Gateway"]
-    B --> C{"Request Validation"}
-    C -->|Invalid| D["Reject Request"]
-    C -->|Valid| E["Duplicate UTR Check"]
-    E -->|Duplicate| F["Reject Duplicate"]
-    E -->|New| G["Email Cache"]
-    G -->|Cache Hit| H["Transaction Matching"]
-    G -->|Cache Miss| I["Concurrent IMAP Scan"]
-    I --> H
-    H -->|Match Found| J["Persist Verified Transaction"]
-    H -->|No Match| K["Payment Not Found"]
-    J --> L["Telegram / Webhook Notification"]
-    J --> M["Success Response"]
-```
-
----
-
-## 🚀 Quick Deployment
-
-### 1. Clone Repository
+Python 3.10 or newer is recommended.
 
 ```bash
 git clone https://github.com/sumaldevservices-alt/fampay-verification-engine.git
-
 cd fampay-verification-engine
-```
-
-### 2. Create Virtual Environment
-
-```bash
-python -m venv venv
-```
-
-**Linux / Ubuntu:**
-
-```bash
-source venv/bin/activate
-```
-
-**Windows:**
-
-```powershell
-venv\Scripts\activate
-```
-
-### 3. Install Dependencies
-
-```bash
+python3 -m venv .venv
+source .venv/bin/activate
 pip install -r requirements.txt
+cp .env.example .env
 ```
 
-### 4. Configure Environment
+Set the values in `.env` using a secret manager for deployed environments. Generate a signing key and bcrypt hash locally; the password is entered without being echoed:
 
-Create a `.env` file in the project directory and configure your credentials.
+```bash
+python -c 'import secrets; print(secrets.token_urlsafe(48))'
+python -c 'import bcrypt, getpass; print(bcrypt.hashpw(getpass.getpass("Admin password: ").encode(), bcrypt.gensalt()).decode())'
+```
 
----
+Set the output of the first command as `JWT_SECRET` and the second as `ADMIN_PASSWORD_HASH`. Configure `RECEIVER_EMAIL` and a newly issued Gmail app password in `RECEIVER_PASSWORD`. Never commit `.env` or include secrets in issue reports.
 
-## ⚙️ Environment Configuration
+Run locally:
 
-| Variable | Description |
+```bash
+python app.py
+```
+
+The default SQLite file is `verification.sqlite3` in the current working directory. Set `DATABASE_PATH` to a durable path writable by the service account. Back up this database securely; it contains transaction references and amounts.
+
+For a single-host VPS, run behind an HTTPS reverse proxy with a persistent writable database directory, for example:
+
+```bash
+gunicorn --workers 2 --threads 4 --bind 127.0.0.1:8000 app:app
+```
+
+## Configuration
+
+| Variable | Purpose |
 |---|---|
-| `RECEIVER_EMAIL` | Authorized payment notification email |
-| `RECEIVER_PASSWORD` | Gmail App Password |
-| `JWT_SECRET` | Strong random JWT signing secret |
-| `ADMIN_PASSWORD_HASH` | Securely generated admin password hash |
-| `TELEGRAM_BOT_TOKEN` | Telegram bot notification token |
-| `TELEGRAM_CHAT_ID` | Authorized notification destination |
+| `RECEIVER_EMAIL`, `RECEIVER_PASSWORD` | Primary Gmail mailbox and app password. No built-in account is configured. |
+| `EXTRA_EMAILS` | Optional comma-separated `email:app-password` pairs. |
+| `DATABASE_PATH` | SQLite database file path; use a durable disk for a single host or shared SQLite-capable filesystem. |
+| `JWT_SECRET` | Random secret used to sign short-lived admin JWTs. Required for admin login. |
+| `ADMIN_PASSWORD_HASH` | bcrypt hash only; plaintext and SHA-256 passwords are rejected. |
+| `SCAN_WINDOW_MIN` | How far back to scan for email (default 15; maximum 10,080 minutes). |
+| `MAX_EMAILS` | Maximum messages to inspect (default 30; maximum 500). |
+| `MAX_WORKERS` | Parallel account scans (default 4; maximum 16). |
+| `CACHE_TTL_SEC` | In-process email cache lifetime (default 30 seconds). |
+| `RATE_LIMIT_MAX` | Per-client verification requests per 15-minute window (default 60). |
+| `ALLOWED_ORIGINS` | Optional comma-separated browser origins. Empty by default; same-origin UI works without CORS. |
+| `IP_WHITELIST`, `IP_BLACKLIST` | Optional comma-separated source IPs. Forwarded headers are not trusted. |
+| `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | Optional payment success alert destination. |
+| `WEBHOOK_URL`, `WEBHOOK_SECRET` | Optional webhook destination and HMAC-SHA256 signing secret. Webhook delivery is skipped unless both are set. |
 
-**Important:** Never commit `.env` files, real credentials, app passwords, or bot tokens to GitHub.
+The rate limiter and email cache are process-local. In a reverse-proxy deployment, configure the proxy/network so the app receives the correct client address at the socket layer; do not trust arbitrary `X-Forwarded-For` headers.
 
-Use `.env.example` for documentation and add `.env` to `.gitignore`.
+## API
 
----
+### `POST /api/verify`
 
-## 🛠️ Ubuntu VPS Deployment
-
-### Install and prepare
-
-```bash
-sudo apt update
-
-sudo apt install -y python3 python3-pip python3-venv
-
-git clone https://github.com/sumaldevservices-alt/fampay-verification-engine.git /var/www/upi-gateway
-
-cd /var/www/upi-gateway
-
-python3 -m venv venv
-
-source venv/bin/activate
-
-pip install -r requirements.txt
-```
-
-### Run with Gunicorn
+Transaction references are sent in JSON, not URL query parameters, to reduce exposure in access logs.
 
 ```bash
-gunicorn -w 4 -b 127.0.0.1:8000 app:app
+curl -X POST http://localhost:8000/api/verify \
+  -H 'Content-Type: application/json' \
+  -d '{"txn_id":"412345678901","amount":"99.00"}'
 ```
 
-For production, configure a reverse proxy such as Nginx with HTTPS, and manage the application through systemd.
+The transaction ID must normalize to 8–22 letters or digits. Amounts must be positive and have at most two decimal places. A success response contains `status`, `message`, normalized `utr`, `confidence`, and `response_time_ms`; mailbox addresses are never returned. A UTR already claimed in the configured database is rejected.
 
----
+### `GET /api/healthz`
 
-## 📡 API Documentation
+Returns a minimal health status and checks that SQLite is accessible. It does not reveal mailbox counts or transaction totals.
 
-### 1. Verify Payment
+### Admin endpoints
 
-**Endpoint:** `POST /api/verify`
+`POST /api/auth/login` accepts `{"password":"..."}` and returns a short-lived signed JWT when correctly configured. Send it as `Authorization: Bearer <token>` to `GET /api/admin/stats`. Admin stats require the JWT and database access.
 
-**Content-Type:** `application/json`
-
-Example request:
+## Tests
 
 ```bash
-curl -X POST "https://your-domain.com/api/verify" \
--H "Content-Type: application/json" \
--d '{
-  "txn_id": "412345678901",
-  "amount": "99"
-}'
+python -m unittest discover -s tests -v
 ```
 
-Example response:
+The tests use fake IMAP input and temporary SQLite databases; they do not connect to Gmail or send notifications.
 
-```json
-{
-  "status": "success",
-  "message": "Payment Verified Successfully!",
-  "utr": "412345678901",
-  "confidence": 95,
-  "response_time_ms": 342.5
-}
-```
+## Deployment limitations
 
-*Example response only. Actual fields and values depend on the implementation.*
+Gunicorn can run the app on a single VPS. For local multi-worker deployments, SQLite’s unique constraint provides atomic duplicate claims when all workers use the same durable database file. The in-process rate limiter/cache are still per worker.
 
-### 2. Health Check
+The included `vercel.json` is retained for compatibility, but **a local SQLite file on serverless/ephemeral storage is not a cross-instance durable database**. Do not rely on duplicate prevention there. Before using a multi-instance serverless deployment for real transactions, replace `storage.py` with a managed database adapter that supports transactions/unique constraints and use a distributed rate limiter. This repository does not yet include that adapter.
 
-**Endpoint:** `GET /api/healthz`
-
-Returns application health and available diagnostic information.
-
----
-
-## 🔐 Security & Reliability
-
-Security features to configure and validate before production:
-
-- **Request Validation:** Validate UTR, amount, and request structure.
-- **Anti-Replay Protection:** Enforce unique transaction IDs.
-- **Rate Limiting:** Limit excessive API requests.
-- **HMAC Webhooks:** Sign outgoing webhook requests using SHA-256.
-- **Secure Authentication:** Protect admin endpoints using proper authentication.
-- **HTTPS:** Encrypt communication between clients and gateway.
-- **Persistent Storage:** Store verified UTRs in a transactional database.
-- **Secret Management:** Keep all credentials outside source control.
-
-**Production note:** In-memory caches and UTR stores are not sufficient for multi-worker or serverless deployments. Use a shared persistent database with unique constraints and atomic transactions to prevent duplicate verification across instances.
-
----
-
-## 📁 Repository
-
-**Official GitHub Repository:**
-
-https://github.com/sumaldevservices-alt/fampay-verification-engine
-
-Clone directly:
-
-```bash
-git clone https://github.com/sumaldevservices-alt/fampay-verification-engine.git
-```
-
----
-
-## 📜 License
-
-This project is distributed under the **MIT License**.
-
-See [LICENSE](LICENSE) for details.
-
----
-
-<div align="center">
-
-### ⚡ Built for Speed. Designed for Automation.
-
-**FamPay & UPI Payment Verification Engine v7.1**
-
-Developed by **Sumal Dev Services**
-
-[GitHub Repository](https://github.com/sumaldevservices-alt/fampay-verification-engine)
-
-</div>
+Also ensure that the mailbox, JWT, admin hash, webhook, and Telegram secrets are rotated and stored outside source control. HTTPS and least-privilege mailbox access are required for any deployment.
