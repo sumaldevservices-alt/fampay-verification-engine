@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="https://capsule-render.vercel.app/api?type=waving&color=gradient&customColorList=10,15,20,25,30&height=210&section=header&text=FamPay%20Verification%20Engine&fontSize=44&fontColor=ffffff&fontAlignY=38&desc=payment%20notification%20verification%20%C2%B7%20Flask%20%C2%B7%20SQLite&descAlignY=60&descAlign=50&animation=twinkling" width="100%" alt="FamPay Verification Engine banner" />
+
 <img src="https://readme-typing-svg.demolab.com?font=JetBrains+Mono&amp;weight=800&amp;size=30&amp;pause=900&amp;color=55D6BE&amp;center=true&amp;vCenter=true&amp;width=900&amp;height=80&amp;lines=FamPay+%2B+UPI+Payment+Verifier;Exact+UTR+%2B+Amount+Matching;Flask+%E2%80%A2+SQLite+%E2%80%A2+Python" alt="Animated title: FamPay and UPI Payment Verifier" />
 
 ### A tiny Flask service for checking payment notification emails
